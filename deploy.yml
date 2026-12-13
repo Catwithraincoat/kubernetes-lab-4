@@ -1,0 +1,73 @@
+---
+- name: Развернуть Spring Boot в локальном кластере kind
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    image: spring-health:lab-4
+  environment:
+    KUBECONFIG: "{{ playbook_dir }}/.kubeconfig"
+  module_defaults:
+    ansible.builtin.command:
+      chdir: "{{ playbook_dir }}"
+
+  tasks:
+    - name: Проверить текущий образ
+      ansible.builtin.command: docker image ls --quiet --no-trunc {{ image }}
+      register: previous
+      changed_when: false
+
+    - name: Собрать приложение из исходников
+      ansible.builtin.command: >-
+        docker build --quiet --build-arg SOURCE_DATE_EPOCH=1796083200
+        --tag {{ image }} .
+      register: build
+      changed_when: build.stdout != previous.stdout
+
+    - name: Найти локальные кластеры
+      ansible.builtin.command: kind get clusters
+      register: clusters
+      changed_when: false
+
+    - name: Создать кластер с пробросом порта на 127.0.0.1
+      ansible.builtin.command: kind create cluster --name lab-4 --config kind.yaml --wait 120s
+      when: "'lab-4' not in clusters.stdout_lines"
+
+    - name: Подключиться к существующему кластеру из текущего каталога
+      ansible.builtin.command: kind export kubeconfig --name lab-4
+      when: "'lab-4' in clusters.stdout_lines"
+      changed_when: false
+
+    - name: Загрузить образ в kind
+      ansible.builtin.command: kind load docker-image {{ image }} --name lab-4
+      register: load
+      changed_when: "'already present on all nodes' not in load.stderr"
+
+    - name: Применить манифесты Kubernetes
+      ansible.builtin.command: kubectl apply -k k8s
+      register: manifests
+      changed_when: "' created' in manifests.stdout or ' configured' in manifests.stdout"
+
+    - name: Обновить запущенные поды при замене образа с тем же тегом
+      ansible.builtin.command: kubectl -n lab-4 rollout restart deployment/spring-health
+      when:
+        - load.changed
+        - "'deployment.apps/spring-health created' not in manifests.stdout"
+
+    - name: Дождаться готовности реплик
+      ansible.builtin.command: kubectl -n lab-4 rollout status deployment/spring-health --timeout=150s
+      changed_when: false
+
+    - name: Проверить ответ приложения через NodePort
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8084/health
+        use_proxy: false
+        status_code: 200
+      register: health
+      until:
+        - health.status == 200
+        - health.json.status == 'UP'
+        - health.json.application == 'lab-4'
+      retries: 10
+      delay: 2

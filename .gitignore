@@ -1,0 +1,11 @@
+/target/
+/.idea/
+/.vscode/
+/.env
+*.iml
+*.tar
+*.tar.gz
+*.zip
+/.kubeconfig
+/.venv/
+.DS_Store
